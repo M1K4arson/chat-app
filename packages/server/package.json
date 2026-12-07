@@ -2,10 +2,14 @@
   "name": "@chat/server",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "private": "true",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "typecheck": "tsc --noEmit"
+    "dev": "tsx watch src/index.ts",
+    "dev:debug": "tsx watch --inspect=0.0.0.0:9229 src/index.ts",
+    "build": "tsup",
+    "start": "node --enable-source-maps dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "keywords": [],
   "type": "commonjs",
