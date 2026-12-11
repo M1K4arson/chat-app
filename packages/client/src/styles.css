@@ -118,34 +118,111 @@ textarea {
   color: var(--muted);
 }
 
-/* Chat screen */
-.chat {
-  height: 100%;
-  max-width: 44rem;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  background: var(--surface);
-  border-inline: 1px solid var(--border);
+.muted {
+  color: var(--muted);
+  margin: 0;
 }
 
-.chat header {
+/* App layout: chat list and open chat side by side; one pane at a time on phones */
+.app {
+  height: 100%;
+  display: grid;
+  grid-template-columns: 20rem 1fr;
+  background: var(--surface);
+}
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-height: 0;
+  padding: 0.75rem;
+  border-right: 1px solid var(--border);
+}
+
+.sidebar header {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 1rem;
-  padding: 0.75rem 1rem;
-  border-bottom: 1px solid var(--border);
 }
 
+.sidebar small,
 .chat header small {
   color: var(--muted);
+}
+
+.chat-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.row {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.row:hover,
+.row.active {
+  background: var(--bubble);
+}
+
+.row small {
+  margin-left: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.badge {
+  min-width: 1.4rem;
+  padding: 0 0.4rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 0.75rem;
+  text-align: center;
+}
+
+.empty-row {
+  padding: 0.6rem 0.8rem;
+  color: var(--muted);
+}
+
+/* Open chat */
+.chat {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat header {
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--border);
 }
 
 .header-actions {
   display: flex;
   align-items: center;
   gap: 0.6rem;
+}
+
+.back {
+  display: none;
 }
 
 .pill {
@@ -210,6 +287,11 @@ textarea {
   color: var(--muted);
 }
 
+.bubble .tag {
+  font-weight: 400;
+  opacity: 0.7;
+}
+
 .bubble time {
   display: block;
   text-align: right;
@@ -233,4 +315,20 @@ textarea {
   resize: none;
   max-height: 8rem;
   field-sizing: content;
+}
+
+@media (max-width: 700px) {
+  .app {
+    grid-template-columns: 1fr;
+  }
+  .app .chat,
+  .app.show-chat .sidebar {
+    display: none;
+  }
+  .app.show-chat .chat {
+    display: flex;
+  }
+  .back {
+    display: inline-block;
+  }
 }

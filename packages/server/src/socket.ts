@@ -1,17 +1,23 @@
+import { createHash, randomBytes } from 'node:crypto';
 import type { Server } from 'socket.io';
 import {
-  joinPayloadSchema,
+  credentialsSchema,
+  historyPayloadSchema,
   LIMITS,
+  registerPayloadSchema,
+  searchPayloadSchema,
   sendPayloadSchema,
   type ClientToServerEvents,
   type ServerToClientEvents,
+  type UserSummary,
 } from '@chat/shared';
 import type { Logger } from './logger';
 import type { MessageStore } from './store';
 
 export interface SocketData {
-  room?: string;
-  username?: string;
+  /** Set only on connections that presented valid device credentials. */
+  user?: UserSummary;
+  deviceId?: string;
 }
 
 export type ChatIoServer = Server<
@@ -20,6 +26,10 @@ export type ChatIoServer = Server<
   Record<string, never>,
   SocketData
 >;
+
+const GENERAL_ROOM = 'general';
+const userRoom = (userId: string): string => `user:${userId}`;
+const hashToken = (token: string): string => createHash('sha256').update(token).digest('hex');
 
 /** Sliding-window limiter: at most `limit` calls per `windowMs`. */
 function createLimiter(limit: number, windowMs: number) {
@@ -38,15 +48,41 @@ export function registerSocketHandlers(
   store: MessageStore,
   logger: Logger,
 ): void {
-  const broadcastPresence = async (room: string): Promise<void> => {
-    const sockets = await io.in(room).fetchSockets();
-    const users = [...new Set(sockets.map((s) => s.data.username).filter(Boolean) as string[])];
-    io.to(room).emit('presence:update', { room, users: users.sort() });
-  };
+  // Handshake: a client either connects anonymously (only allowed to register) or proves
+  // which device it is. Wrong credentials are refused so the client can start over.
+  io.use((socket, next) => {
+    const auth = socket.handshake.auth as Record<string, unknown>;
+    if (Object.keys(auth).length === 0) {
+      next();
+      return;
+    }
+    const credentials = credentialsSchema.safeParse(auth);
+    if (!credentials.success) {
+      next(new Error('INVALID_CREDENTIALS'));
+      return;
+    }
+    const { deviceId, token } = credentials.data;
+    store
+      .authenticate(deviceId, hashToken(token))
+      .then((user) => {
+        if (!user) {
+          next(new Error('INVALID_CREDENTIALS'));
+          return;
+        }
+        socket.data.user = user;
+        socket.data.deviceId = deviceId;
+        next();
+      })
+      .catch((err: unknown) => {
+        logger.error({ err }, 'authentication failed');
+        next(new Error('SERVER_ERROR'));
+      });
+  });
 
   io.on('connection', (socket) => {
-    const log = logger.child({ socketId: socket.id });
+    const log = logger.child({ socketId: socket.id, userId: socket.data.user?.id });
     const allowSend = createLimiter(10, 5000);
+    const allowRegister = createLimiter(5, 60_000);
     log.debug('client connected');
 
     // Socket.IO ignores the promise returned by a handler, so surface failures ourselves.
@@ -54,38 +90,87 @@ export function registerSocketHandlers(
       task().catch((err: unknown) => log.error({ err }, 'socket handler failed'));
     };
 
-    socket.on('room:join', (payload, ack) => {
+    const { user } = socket.data;
+    if (user) {
       run(async () => {
-        const parsed = joinPayloadSchema.safeParse(payload);
-        if (!parsed.success) {
-          ack({ ok: false, error: 'Invalid room or username' });
+        // One live session per user: a newer connection replaces any older one.
+        for (const other of await io.in(userRoom(user.id)).fetchSockets()) {
+          other.emit('session:replaced');
+          other.disconnect(true);
+        }
+        await socket.join([userRoom(user.id), GENERAL_ROOM]);
+        socket.emit('session:ready', user);
+      });
+    }
+
+    socket.on('user:register', (payload, ack) => {
+      run(async () => {
+        if (socket.data.user) {
+          ack({ ok: false, error: 'This device is already registered' });
           return;
         }
-        const { room, username } = parsed.data;
-
-        const previous = socket.data.room;
-        if (previous && previous !== room) {
-          await socket.leave(previous);
-          socket.data.room = undefined;
-          await broadcastPresence(previous);
+        if (!allowRegister()) {
+          ack({ ok: false, error: 'Too many attempts, wait a minute' });
+          return;
+        }
+        const parsed = registerPayloadSchema.safeParse(payload);
+        if (!parsed.success) {
+          ack({ ok: false, error: parsed.error.issues[0]?.message ?? 'Invalid username' });
+          return;
         }
 
-        socket.data.room = room;
-        socket.data.username = username;
-        await socket.join(room);
+        const token = randomBytes(32).toString('hex');
+        const { user: created, deviceId } = await store.registerDevice({
+          username: parsed.data.username,
+          tokenHash: hashToken(token),
+          userAgent: (socket.handshake.headers['user-agent'] ?? '').slice(0, 255),
+          ip: socket.handshake.address,
+        });
+        log.info({ userId: created.id, deviceId }, 'device registered');
+        ack({ ok: true, user: created, credentials: { deviceId, token } });
+      });
+    });
 
-        const history = await store.recent(room, LIMITS.history);
-        ack({ ok: true, history });
-        await broadcastPresence(room);
-        log.debug({ room, username }, 'joined room');
+    socket.on('users:search', (payload, ack) => {
+      run(async () => {
+        const me = socket.data.user;
+        const parsed = searchPayloadSchema.safeParse(payload);
+        if (!me || !parsed.success) {
+          ack({ ok: false, error: me ? 'Invalid search' : 'Not signed in' });
+          return;
+        }
+        ack({ ok: true, users: await store.searchUsers(parsed.data.query, me.id, LIMITS.search) });
+      });
+    });
+
+    socket.on('conversations:list', (ack) => {
+      run(async () => {
+        const me = socket.data.user;
+        if (!me) {
+          ack({ ok: false, error: 'Not signed in' });
+          return;
+        }
+        ack({ ok: true, conversations: await store.conversations(me.id, LIMITS.conversations) });
+      });
+    });
+
+    socket.on('history:get', (payload, ack) => {
+      run(async () => {
+        const me = socket.data.user;
+        const parsed = historyPayloadSchema.safeParse(payload);
+        if (!me || !parsed.success) {
+          ack({ ok: false, error: me ? 'Invalid request' : 'Not signed in' });
+          return;
+        }
+        ack({ ok: true, messages: await store.history(me.id, parsed.data.peerId, LIMITS.history) });
       });
     });
 
     socket.on('message:send', (payload, ack) => {
       run(async () => {
-        const { room, username } = socket.data;
-        if (!room || !username) {
-          ack({ ok: false, error: 'Join a room first' });
+        const me = socket.data.user;
+        if (!me) {
+          ack({ ok: false, error: 'Not signed in' });
           return;
         }
         const parsed = sendPayloadSchema.safeParse(payload);
@@ -93,25 +178,31 @@ export function registerSocketHandlers(
           ack({ ok: false, error: 'Message must be 1-2000 characters' });
           return;
         }
+        const { peerId, body } = parsed.data;
+        if (peerId === me.id) {
+          ack({ ok: false, error: 'You cannot message yourself' });
+          return;
+        }
+        if (peerId !== null && !(await store.getUser(peerId))) {
+          ack({ ok: false, error: 'User not found' });
+          return;
+        }
         if (!allowSend()) {
           ack({ ok: false, error: 'You are sending messages too fast' });
           return;
         }
 
-        const message = await store.add({
-          room,
-          username,
-          body: parsed.data.body,
-        });
-        io.to(room).emit('message:new', message);
+        const message = await store.addMessage({ senderId: me.id, recipientId: peerId, body });
+        if (peerId === null) io.to(GENERAL_ROOM).emit('message:new', message);
+        else io.to([userRoom(peerId), userRoom(me.id)]).emit('message:new', message);
         ack({ ok: true, message });
       });
     });
 
     socket.on('disconnect', (reason) => {
       log.debug({ reason }, 'client disconnected');
-      const { room } = socket.data;
-      if (room) run(() => broadcastPresence(room));
+      const { deviceId } = socket.data;
+      if (deviceId) run(() => store.touchDevice(deviceId));
     });
   });
 }

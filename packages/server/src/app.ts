@@ -5,7 +5,6 @@ import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import helmet from 'helmet';
 import { Server } from 'socket.io';
-import { LIMITS, roomSchema } from '@chat/shared';
 import type { Config } from './config';
 import type { Logger } from './logger';
 import { registerSocketHandlers, type ChatIoServer } from './socket';
@@ -42,15 +41,6 @@ export function createChatServer({ config, logger, store }: Deps): ChatServer {
       logger.error({ err }, 'health check failed');
       res.status(503).json({ status: 'degraded' });
     }
-  });
-
-  app.get('/api/rooms/:room/messages', async (req, res) => {
-    const room = roomSchema.safeParse(req.params.room);
-    if (!room.success) {
-      res.status(400).json({ error: 'Invalid room' });
-      return;
-    }
-    res.json(await store.recent(room.data, LIMITS.history));
   });
 
   app.use('/api', (_req, res) => {

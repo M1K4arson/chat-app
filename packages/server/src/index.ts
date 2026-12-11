@@ -1,7 +1,7 @@
 import { createChatServer } from './app';
 import { loadConfig } from './config';
 import { createLogger } from './logger';
-import { MemoryStore, PgStore, type MessageStore } from './store';
+import { createPgPool, MemoryStore, PgStore, type MessageStore } from './store';
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -9,7 +9,7 @@ async function main(): Promise<void> {
 
   let store: MessageStore;
   if (config.DATABASE_URL) {
-    store = new PgStore(config.DATABASE_URL);
+    store = new PgStore(createPgPool(config.DATABASE_URL));
   } else {
     logger.warn('DATABASE_URL is not set: using the in-memory store, messages vanish on restart');
     store = new MemoryStore();
